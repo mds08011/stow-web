@@ -28,6 +28,7 @@
   --accent: #b4530a;
   --accent-text: #ffffff;
   --danger: #b3261e;
+  --warn: #8a5a00;
   --ok: #1f6f43;
   --shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.06);
 }
@@ -42,6 +43,7 @@
     --accent: #e2861f;
     --accent-text: #17130c;
     --danger: #ff8a80;
+    --warn: #ffb300;
     --ok: #6ddc9c;
     --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
   }
@@ -388,7 +390,11 @@ label.field > span.lbl {
   border-radius: 999px;
   transition: width .3s ease;
 }
-.usage-bar.near span { background: var(--danger); }
+.usage { cursor: pointer; }
+.usage.warn .usage-bar span { background: var(--warn); }
+.usage.over .usage-bar span { background: var(--danger); }
+.usage.warn .usage-text { color: var(--warn); }
+.usage.over .usage-text { color: var(--danger); }
 @media (prefers-reduced-motion: reduce) { .usage-bar span { transition: none } }
 .usage-text {
   font-size: 12px;
@@ -396,6 +402,14 @@ label.field > span.lbl {
   text-align: center;
   margin: 7px 0 0;
   font-variant-numeric: tabular-nums;
+  white-space: pre-line;
+}
+.usage-detail {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin: 8px 0 0;
+  white-space: pre-line;
+  text-align: left;
 }
 
 .key-msg { font-size: 13px; margin: 10px 0 0; }
@@ -436,9 +450,10 @@ label.field > span.lbl {
       </div>
     </div>
 
-    <div class="usage" id="usage">
+    <div class="usage" id="usage" role="button" tabindex="0" aria-expanded="false">
       <div class="usage-bar"><span id="usage-fill"></span></div>
       <p class="usage-text" id="usage-text"></p>
+      <p class="usage-detail" id="usage-detail" hidden></p>
     </div>
   </section>
 
@@ -672,15 +687,16 @@ label.field > span.lbl {
     selected: 'stow_selected_preset',
     polishModel: 'stow_polish_model',
     history: 'stow_history',
-    usage: 'stow_usage'
+    usage: 'stow_usage',
+    groqUsage: 'stow_groq_usage'
   };
 
   /**
-   * Groq's free tier allows 8 hours of audio per day. Android Stow shows the
-   * same number the same way, so the two apps can be read interchangeably —
-   * though each device counts only its own uploads (see renderUsage).
+   * Groq's Free tier limits from 2026-12-14: 100 requests a day per model, and
+   * for Whisper 30 minutes of audio an hour and 2 hours a day. Groq bills a clip
+   * under 10 seconds as 10. Mirrors GroqUsage in Android Stow (2.8.6).
    */
-  const FREE_TIER_SECONDS = 8 * 3600;
+  const USAGE_LIMITS = { reqPerDay: 100, audioPerHour: 1800, audioPerDay: 7200, minBilled: 10, warn: 75 };
 
   /**
    * History budget. localStorage is a hard ~5 MB per origin in Safari and there
@@ -757,46 +773,172 @@ label.field > span.lbl {
     return /^openai\/gpt-oss/i.test((model || '').trim());
   }
 
-  // ══ Daily usage meter ═══════════════════════════════════════
+  // ══ Groq usage meter ════════════════════════════════════════
   /**
-   * Seconds of audio sent to Groq today, against the free tier's 8 hours.
-   * Ported from Android Stow's LastRecordedDate / DailyUsageSeconds prefs: the
-   * stored day is compared to today's and a stale total reads as zero, so the
-   * counter resets at local midnight without needing a timer.
+   * Usage against Groq's 12/14 Free limits, the same block Android Stow 2.8.6
+   * shows: one line per kind of limit, highest percentage first, percentages
+   * only, and one "Updated" time. Tap for the counts and their sources.
    *
-   * Local date, not UTC — the limit that matters is the one the user
-   * experiences, and Android does the same.
+   * Counts are this browser's own, in rolling windows, because Groq does not say
+   * where its day or hour starts and reports no audio use. Groq's org-wide
+   * request headers are read when the browser is allowed to see them, which a
+   * cross-origin page usually is not; the detail says when they never arrived.
    */
-  function todayKey() {
-    const d = new Date();
-    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-  }
+  const HOUR_MS = 3600e3;
+  const DAY_MS = 24 * HOUR_MS;
+  const isWhisperModel = m => /^whisper/i.test(m);
 
-  function usageToday() {
+  function loadUsage() {
     try {
-      const u = JSON.parse(lsGet(KEYS.usage) || '{}');
-      return (u && u.date === todayKey() && typeof u.sec === 'number' && u.sec > 0) ? u.sec : 0;
-    } catch (_) { return 0; }
+      const s = JSON.parse(lsGet(KEYS.groqUsage) || '{}');
+      return (s && typeof s === 'object' && !Array.isArray(s)) ? s : {};
+    } catch (_) { return {}; }
   }
 
-  function addUsage(sec) {
-    if (!(sec > 0)) return;
-    lsSet(KEYS.usage, JSON.stringify({ date: todayKey(), sec: usageToday() + Math.round(sec) }));
+  function pruneUsage(s, now) {
+    Object.keys(s).forEach(k => {
+      const m = s[k];
+      m.calls = (Array.isArray(m.calls) ? m.calls : []).filter(t => now - t < DAY_MS);
+      m.audio = (Array.isArray(m.audio) ? m.audio : []).filter(a => now - a[0] < DAY_MS);
+    });
+  }
+
+  /** Groq's reset values look like "2m59.56s", "7.66s", "1h2m" or "250ms". */
+  function parseResetMs(v) {
+    if (!v) return null;
+    const str = String(v).trim();
+    const parts = str.match(/\d+(?:\.\d+)?(?:ms|h|m|s)/g);
+    if (!parts || parts.join('') !== str) return null;
+    const unit = { h: 3600e3, m: 60e3, s: 1e3, ms: 1 };
+    return Math.round(parts.reduce((t, p) => t + parseFloat(p) * unit[p.match(/(ms|h|m|s)$/)[1]], 0));
+  }
+
+  /** Records one response. Only a 2xx counts; a refused request is not charged. */
+  function recordUsage(model, res, audioSec) {
+    try {
+      const now = Date.now();
+      const s = loadUsage();
+      const m = s[model] || (s[model] = { calls: [], audio: [] });
+      pruneUsage(s, now);
+      const get = n => (res && res.headers && res.headers.get) ? res.headers.get(n) : null;
+      const lim = parseInt(get('x-ratelimit-limit-requests'), 10);
+      const rem = parseInt(get('x-ratelimit-remaining-requests'), 10);
+      if (Number.isFinite(lim) && Number.isFinite(rem)) {
+        m.header = { limit: lim, remaining: rem, resetMs: parseResetMs(get('x-ratelimit-reset-requests')), at: now };
+      } else if (!m.header) {
+        m.headersAbsentAt = now;
+      }
+      if (res && res.ok) {
+        m.calls.push(now);
+        if (audioSec > 0) m.audio.push([now, Math.max(Math.round(audioSec), USAGE_LIMITS.minBilled)]);
+      }
+      lsSet(KEYS.groqUsage, JSON.stringify(s));
+    } catch (_) { /* the meter is a convenience; it never breaks a request */ }
     renderUsage();
   }
 
+  const pctOf = (used, limit) => Math.ceil(used * 100 / limit);
+  const clockOf = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+  /** Groq's header, once it reports the new limit and while its window is open. */
+  function freshHeader(m, now) {
+    const h = m.header;
+    if (!h || h.limit > USAGE_LIMITS.reqPerDay) return null;
+    if (h.resetMs != null && now >= h.at + h.resetMs) return null;
+    return h;
+  }
+
+  function audioQuota(m, now, windowMs, limit) {
+    const inWin = m.audio.filter(a => now - a[0] < windowMs);
+    const used = inWin.reduce((t, a) => t + a[1], 0);
+    return { percent: pctOf(used, limit), dropsAt: inWin.length ? Math.min(...inWin.map(a => a[0])) + windowMs : null };
+  }
+
+  function requestQuota(m, now) {
+    const local = m.calls.length;
+    const h = freshHeader(m, now);
+    if (h && h.limit - h.remaining >= local) {
+      return { percent: pctOf(h.limit - h.remaining, h.limit), dropsAt: h.resetMs != null ? h.at + h.resetMs : null };
+    }
+    return { percent: pctOf(local, USAGE_LIMITS.reqPerDay), dropsAt: local ? Math.min(...m.calls) + DAY_MS : null };
+  }
+
+  const maxQuota = qs => qs.reduce((best, q) => (!best || q.percent > best.percent) ? q : best, null);
+
+  /** One line: non-zero parts only, the first with its full label. */
+  function usageLine(parts) {
+    const shown = parts.filter(p => p.quota && p.quota.percent > 0);
+    if (!shown.length) return null;
+    const body = shown.map((p, i) => (i === 0 ? p.lead : p.follow) + ' ' + p.quota.percent + '%').join(' · ');
+    const worst = maxQuota(shown.map(p => p.quota));
+    const drops = (worst.percent >= USAGE_LIMITS.warn && worst.dropsAt) ? ' · drops ' + clockOf(worst.dropsAt) : '';
+    return { percent: worst.percent, text: body + drops };
+  }
+
+  function usageReport(now) {
+    const s = loadUsage();
+    pruneUsage(s, now);
+    const models = Object.keys(s);
+    const whisper = models.filter(isWhisperModel).map(k => s[k]);
+    const chat = models.filter(k => !isWhisperModel(k)).map(k => s[k]);
+
+    const lines = [
+      usageLine([
+        { lead: 'Audio this hour', follow: 'this hour', quota: maxQuota(whisper.map(m => audioQuota(m, now, HOUR_MS, USAGE_LIMITS.audioPerHour))) },
+        { lead: 'Audio today', follow: 'today', quota: maxQuota(whisper.map(m => audioQuota(m, now, DAY_MS, USAGE_LIMITS.audioPerDay))) }
+      ]),
+      usageLine([
+        { lead: 'Polish', follow: 'Polish', quota: maxQuota(chat.map(m => requestQuota(m, now))) },
+        { lead: 'Transcribe', follow: 'Transcribe', quota: maxQuota(whisper.map(m => requestQuota(m, now))) }
+      ])
+    ].filter(Boolean).sort((a, b) => b.percent - a.percent);
+
+    const updated = Math.max(0, ...models.map(k => Math.max(0, ...s[k].calls, (s[k].header && s[k].header.at) || 0)));
+    const top = lines.length ? lines[0].percent : 0;
+    const text = lines.length
+      ? lines.map(l => l.text).concat(updated ? ['Updated ' + clockOf(updated)] : []).join('\n')
+      : 'Groq: nothing used today';
+
+    const minutes = sec => Math.ceil(sec / 60);
+    const blocks = models.filter(k => s[k].calls.length || s[k].header).sort().map(k => {
+      const m = s[k];
+      const rows = [];
+      const h = freshHeader(m, now);
+      rows.push(h && h.limit - h.remaining >= m.calls.length
+        ? 'Requests: ' + (h.limit - h.remaining) + ' of ' + h.limit + ' today, all apps (Groq)'
+        : 'Requests: ' + m.calls.length + ' of ' + USAGE_LIMITS.reqPerDay + ' in 24 h, this browser only');
+      if (isWhisperModel(k)) {
+        const hour = m.audio.filter(a => now - a[0] < HOUR_MS).reduce((t, a) => t + a[1], 0);
+        const day = m.audio.reduce((t, a) => t + a[1], 0);
+        rows.push('Audio: ' + minutes(hour) + ' of 30 min this hour, ' + minutes(day) + ' of 120 min in 24 h, this browser only');
+      }
+      if (m.header) rows.push('Groq says ' + m.header.remaining + ' of ' + m.header.limit + ' requests left, all apps, at ' + clockOf(m.header.at));
+      else if (m.headersAbsentAt) rows.push('Groq\'s own count is not readable from a browser');
+      const label = k === MODELS.transcribe ? 'Whisper turbo' : k.split('/').pop();
+      return label + '\n' + rows.map(r => '  ' + r).join('\n');
+    });
+    const notes = 'Limits are Groq\'s Free tier from 12/14: 100 requests a day per model, and for ' +
+      'Whisper 30 min of audio an hour and 2 h a day. Groq reports no audio use, so audio is ' +
+      'counted here only, at 10 s minimum per note. Windows are rolling.';
+    const detail = (blocks.length ? blocks : ['Nothing sent to Groq in the last 24 hours.']).concat([notes]).join('\n\n');
+
+    return { text, top, detail };
+  }
+
   function renderUsage() {
-    const used = usageToday();
-    const minutes = Math.floor(used / 60);
-    const percent = Math.floor(used / FREE_TIER_SECONDS * 100);
-    el('usage-text').textContent =
-      "Today's usage: " + minutes + 'm (' + percent + '% of 8h Groq free limit)';
-    const bar = el('usage-fill');
-    bar.style.width = Math.min(100, percent) + '%';
-    bar.parentNode.classList.toggle('near', percent >= 80);
-    // The number only reflects what this browser uploaded. Say so, rather than
-    // implying it is the authoritative account-wide figure.
-    el('usage').title = 'Counted on this device only — other devices using the same key are not included.';
+    const r = usageReport(Date.now());
+    el('usage-text').textContent = r.text;
+    el('usage-detail').textContent = r.detail;
+    el('usage-fill').style.width = Math.min(100, r.top) + '%';
+    const box = el('usage');
+    box.classList.toggle('over', r.top >= 100);
+    box.classList.toggle('warn', r.top >= USAGE_LIMITS.warn && r.top < 100);
+  }
+
+  function toggleUsageDetail() {
+    const d = el('usage-detail');
+    d.hidden = !d.hidden;
+    el('usage').setAttribute('aria-expanded', String(!d.hidden));
   }
 
   // ══ Pending-session store (IndexedDB) ═══════════════════════
@@ -1278,7 +1420,7 @@ label.field > span.lbl {
    * language, temperature, and the biasing prompt only when there is one — so
    * both apps get identical decoding behaviour for the same audio.
    */
-  async function transcribe(blob, mime, apiKey, jargon) {
+  async function transcribe(blob, mime, apiKey, jargon, audioSec) {
     const form = new FormData();
     form.append('file', blob, 'audio.' + extOf(mime || blob.type));
     form.append('model', MODELS.transcribe);
@@ -1294,6 +1436,7 @@ label.field > span.lbl {
       headers: { Authorization: 'Bearer ' + apiKey },
       body: form
     });
+    recordUsage(MODELS.transcribe, res, audioSec);
     if (!res.ok) throw await toApiError(res, 'Transcription');
     const data = await res.json();
     const text = (data && typeof data.text === 'string') ? data.text.trim() : '';
@@ -1364,6 +1507,7 @@ label.field > span.lbl {
       },
       body: JSON.stringify(body)
     });
+    recordUsage(model, res, 0);
     if (!res.ok) throw await toApiError(res, 'Polish', model);
 
     const data = await res.json();
@@ -1600,14 +1744,11 @@ label.field > span.lbl {
       setRecordButton('busy', 'Transcribing…');
       el('status').textContent = 'Uploading and transcribing…';
       try {
-        session.rawText = await transcribe(session.blob, session.mime, apiKey, jargon);
+        session.rawText = await transcribe(session.blob, session.mime, apiKey, jargon, session.durationSec);
       } catch (e) {
         failStage(humanError(e, 'Transcription'), 'Retry transcription', false, e);
         return;
       }
-      // Counted only on success, and only inside this branch — a resumed
-      // session skips it, so restored recordings are never billed twice here.
-      addUsage(session.durationSec);
       // Checkpoint: a crash from here on resumes at the polish stage rather
       // than paying for the same transcription twice.
       await persistSession(session);
@@ -2230,6 +2371,12 @@ label.field > span.lbl {
   // ══ Boot ════════════════════════════════════════════════════
   refreshPresetSelect();
   renderUsage();
+  el('usage').addEventListener('click', toggleUsageDetail);
+  el('usage').addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleUsageDetail(); }
+  });
+  // The old 8-hour counter's storage; the meter above replaced it.
+  lsRemove(KEYS.usage);
   showScreen('record');
   setRecordButton('idle', 'Start recording');
 

@@ -138,16 +138,21 @@ Errors are translated rather than dumped: a 401 says the key was rejected, a 429
 
 This matters specifically on the primary target: iPadOS evicts backgrounded Safari tabs aggressively, and an in-memory-only blob would make the Retry button a promise the app could not keep. If IndexedDB is unavailable (private browsing, blocked storage) everything still works — an unfinished recording just does not survive the tab.
 
-## Daily usage meter
+## Usage meter
 
-A thin bar under the record screen shows how much audio you have sent to Groq today against the free tier's 8 hours per day — the same metric Android Stow shows, worded the same way, so the two can be read interchangeably: `Today's usage: 12m (2% of 8h Groq free limit)`. The bar turns red past 80%. If you somehow exceed the limit the bar stays full but the text keeps counting honestly (`112%`).
+The block under the record screen shows use against Groq's Free tier limits from 2026-12-14: 100 requests a day per model, and for Whisper 30 minutes of audio an hour and 2 hours a day. It matches Android Stow 2.8.6: one line per kind of limit, highest percentage first, percentages only, and one time.
 
-Two things it does not claim to be:
+```
+Audio this hour 84% · today 21% · drops 6:02 PM
+Polish 8% · Transcribe 8%
+Updated 5:41 PM
+```
 
-- **It counts this device only.** The tally lives in this browser's `localStorage`, so an iPad and a phone using the same key each see their own number. Groq's console is the authoritative figure.
-- **It counts successful transcriptions only.** A call that failed and was retried is counted once, when it succeeded. Resuming a restored recording that was already transcribed does not count again, because it does not re-transcribe.
+A line at 75% or more says when its figure next falls. The bar and text turn amber at 75% and red at 100%. Tap the block for the counts and where each comes from.
 
-The counter resets at local midnight. There is no timer doing that — the stored date is compared against today's on every read, so a stale total simply reads as zero.
+- **It counts this browser only.** Groq reports no audio use, so audio is counted here, at 10 s minimum per note as Groq bills it. Groq's org-wide request count is used when the browser can read its headers, which a cross-origin page usually cannot, and the detail says so.
+- **It counts successful requests only.** A refused request is not charged. A resumed recording that was already transcribed does not count again.
+- **Windows are rolling**, the last hour and the last 24 hours, because Groq does not say where its hour or day starts.
 
 ## Storage
 
@@ -160,7 +165,7 @@ Settings and history are `localStorage`; an unfinished recording's audio is Inde
 | `stow_presets` | JSON array of `{id, name, prompt}` |
 | `stow_selected_preset` | Last-used preset id |
 | `stow_history` | JSON array of sessions, newest first |
-| `stow_usage` | `{date, sec}` — today's audio seconds sent to Groq |
+| `stow_groq_usage` | per model: request times, `[time, audio seconds]` pairs and Groq's last request headers, for the last 24 hours. Replaces `stow_usage`, which is cleared on load |
 
 History is capped so it can never overflow the quota: 50 sessions maximum, 400 KB serialized maximum, and 20,000 characters per stored text. Whichever binds first wins, oldest dropped. If a write is rejected anyway, the list is halved until it fits.
 
