@@ -33,8 +33,7 @@ const KT_FILES = ['PolishPresets.kt', 'AudioTranscriber.kt', 'TranscriptionPolis
 
 /** Multi-line prompts: JS const in index.html ↔ Kotlin val in PolishPresets.kt. */
 const PROMPTS = [
-  { label: 'Clean prose', name: 'DEFAULT_CLEAN_PROSE_PROMPT' },
-  { label: 'Task capture', name: 'DEFAULT_TASK_CAPTURE_PROMPT' }
+  { label: 'Clean prose', name: 'DEFAULT_CLEAN_PROSE_PROMPT' }
 ];
 
 /**
@@ -44,9 +43,7 @@ const PROMPTS = [
  */
 const CONSTANTS = [
   { label: 'Clean prose id', js: 'ID_CLEAN_PROSE', kt: 'ID_CLEAN_PROSE', file: 'PolishPresets.kt' },
-  { label: 'Task capture id', js: 'ID_TASK_CAPTURE', kt: 'ID_TASK_CAPTURE', file: 'PolishPresets.kt' },
   { label: 'Clean prose name', js: 'DEFAULT_CLEAN_PROSE_NAME', kt: 'DEFAULT_CLEAN_PROSE_NAME', file: 'PolishPresets.kt' },
-  { label: 'Task capture name', js: 'DEFAULT_TASK_CAPTURE_NAME', kt: 'DEFAULT_TASK_CAPTURE_NAME', file: 'PolishPresets.kt' },
   { label: 'Jargon placeholder', js: 'JARGON_PLACEHOLDER', kt: 'JARGON_PLACEHOLDER', file: 'PolishPresets.kt' },
   { label: 'Today placeholder', js: 'TODAY_PLACEHOLDER', kt: 'TODAY_PLACEHOLDER', file: 'PolishPresets.kt' },
   { label: 'Transcribe model', js: 'MODELS.transcribe', kt: 'MODEL_TURBO', file: 'AudioTranscriber.kt' },

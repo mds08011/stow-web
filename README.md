@@ -69,12 +69,11 @@ Your terms are the *only* thing sent as the biasing prompt. Android used to prep
 
 Whisper only honours roughly the last 224 tokens of its prompt, so keep the list to the terms that actually get misheard. A dictionary of hundreds of entries will push the useful ones out of scope.
 
-**Polish presets** — named `{name, prompt}` pairs. The prompt becomes the system message; the raw transcript is sent as the user message. Two ship by default, copied verbatim from Android Stow:
+**Polish presets** — named `{name, prompt}` pairs. The prompt becomes the system message; the raw transcript is sent as the user message. One ships by default, copied verbatim from Android Stow:
 
 - **Clean prose** — light cleanup. Strips fillers, fixes grammar and punctuation, keeps your voice and roughly your length, adds nothing.
-- **Task capture** — restructures the note. Spoken action items become `- [ ]` checkbox lines grouped under `## <job>`, `## Personal`, or `## Unsorted`; everything else stays as prose under `## Notes`.
 
-Both built-ins can be renamed and edited, and reset to their shipped text. They cannot be deleted. Custom presets can be deleted.
+It can be renamed and edited, and reset to its shipped text. It cannot be deleted. Custom presets can be deleted. A second built-in, Task capture, was retired on 2026-12-02 with Android 2.8.7 because it went unused, and stored copies are cleared on load.
 
 The jargon dictionary is appended to any preset automatically. If you want control over where it lands, put `{{JARGON_LIST}}` in the prompt and it will be substituted there instead.
 

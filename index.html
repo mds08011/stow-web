@@ -639,7 +639,8 @@ label.field > span.lbl {
   const TODAY_PLACEHOLDER = '{{TODAY}}';
 
   const ID_CLEAN_PROSE = 'clean_prose';
-  const ID_TASK_CAPTURE = 'task_capture';
+  /** Task capture's id, kept only so getPresets() can clear stored copies (retired 2026-12-02). */
+  const RETIRED_TASK_CAPTURE_ID = 'task_capture';
 
   const DEFAULT_CLEAN_PROSE_NAME = 'Clean prose';
   const DEFAULT_CLEAN_PROSE_PROMPT =
@@ -663,43 +664,6 @@ label.field > span.lbl {
 '9. Keep the cleaned output similar in length to the original transcription.\n' +
 '\n' +
 'Output ONLY the cleaned plain text. No explanations, no quotes, no additional commentary.';
-
-  const DEFAULT_TASK_CAPTURE_NAME = 'Task capture';
-  const DEFAULT_TASK_CAPTURE_PROMPT =
-'You are polishing a dictated voice capture from a construction project\n' +
-'engineer. The capture may contain project tasks, personal tasks, general\n' +
-'notes, or any jumbled mix — often switching topics mid-stream.\n' +
-'\n' +
-'Output Markdown only. No preamble, no commentary, no code fences.\n' +
-'\n' +
-'Classify each item individually:\n' +
-'\n' +
-'1. ACTION ITEMS — anything the speaker states as something to do — become\n' +
-'   exactly one line each: "- [ ] <task>".\n' +
-'   Group them under headings in this priority:\n' +
-'   - "## <job>" when a job is named or clearly implied (e.g. 6100,\n' +
-'     P2-141, El Toro). Use the job name/number as spoken.\n' +
-'   - "## Personal" for personal errands and home tasks.\n' +
-'   - "## Unsorted" for action items with no clear home.\n' +
-'2. EVERYTHING ELSE — thoughts, observations, meeting recap, journal\n' +
-'   content — stays as cleaned-up prose or plain bullets under "## Notes",\n' +
-'   in the order spoken.\n' +
-'\n' +
-'Rules:\n' +
-'- Omit any heading that would be empty. If the capture contains no action\n' +
-'  items at all, output only the polished text: no headings, no checkboxes.\n' +
-'- One task per line, even if the speaker ran several together.\n' +
-'- Keep the speaker\'s wording. Fix obvious transcription errors from\n' +
-'  context. Never invent, merge, or expand items.\n' +
-'- If a due date or timeframe is spoken, resolve it against today\'s date,\n' +
-'  {{TODAY}}, and append it as "📅 YYYY-MM-DD" at the end of the task\n' +
-'  line, e.g. "- [ ] Order check valves 📅 2026-09-25". "Tomorrow",\n' +
-'  "Friday" and "end of next week" all become one date; a weekday name\n' +
-'  means the NEXT such day, never one already past. Leave the date off\n' +
-'  entirely when none was spoken -- never guess one -- and keep a vague\n' +
-'  timeframe in the text instead when it will not resolve to a day,\n' +
-'  e.g. "- [ ] Chase the submittal (sometime after the pour)".\n' +
-'- Preserve names, quantities, and job numbers exactly as spoken.';
 
   const KEYS = {
     apiKey: 'stow_groq_key',
@@ -912,16 +876,16 @@ label.field > span.lbl {
   }
 
   // ══ Polish presets ══════════════════════════════════════════
-  function defaultPreset(id) {
-    return id === ID_TASK_CAPTURE
-      ? { id: ID_TASK_CAPTURE, name: DEFAULT_TASK_CAPTURE_NAME, prompt: DEFAULT_TASK_CAPTURE_PROMPT }
-      : { id: ID_CLEAN_PROSE, name: DEFAULT_CLEAN_PROSE_NAME, prompt: DEFAULT_CLEAN_PROSE_PROMPT };
+  function defaultPreset() {
+    return { id: ID_CLEAN_PROSE, name: DEFAULT_CLEAN_PROSE_NAME, prompt: DEFAULT_CLEAN_PROSE_PROMPT };
   }
-  const isBuiltIn = id => id === ID_CLEAN_PROSE || id === ID_TASK_CAPTURE;
+  const isBuiltIn = id => id === ID_CLEAN_PROSE;
 
   /**
-   * All presets, built-ins first. Re-seeds either built-in if storage was
-   * cleared or hand-edited, so the list is never missing a default.
+   * All presets, the built-in first. Re-seeds it if storage was cleared or
+   * hand-edited, so the list is never missing a default. Drops Task capture,
+   * a second built-in retired on 2026-12-02 (Android 2.8.7) because it went
+   * unused. If it was selected, getSelectedPreset() falls back to Clean prose.
    */
   function getPresets() {
     let stored = [];
@@ -936,14 +900,11 @@ label.field > span.lbl {
       }
     } catch (_) { stored = []; }
 
-    let changed = false;
+    const before = stored.length;
+    stored = stored.filter(p => p.id !== RETIRED_TASK_CAPTURE_ID);
+    let changed = stored.length !== before;
     if (!stored.some(p => p.id === ID_CLEAN_PROSE)) {
-      stored.unshift(defaultPreset(ID_CLEAN_PROSE));
-      changed = true;
-    }
-    if (!stored.some(p => p.id === ID_TASK_CAPTURE)) {
-      const at = stored.findIndex(p => p.id === ID_CLEAN_PROSE) + 1;
-      stored.splice(at, 0, defaultPreset(ID_TASK_CAPTURE));
+      stored.unshift(defaultPreset());
       changed = true;
     }
     if (changed) savePresets(stored);
