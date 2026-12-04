@@ -146,6 +146,10 @@ Errors are translated rather than dumped: a 401 says the key was rejected, a 429
 
 This matters specifically on the primary target: iPadOS evicts backgrounded Safari tabs aggressively, and an in-memory-only blob would make the Retry button a promise the app could not keep. If IndexedDB is unavailable (private browsing, blocked storage) everything still works — an unfinished recording just does not survive the tab.
 
+## When a transcript may be wrong
+
+Whisper can produce fluent, confident text from audio it did not really hear, such as a mumble, wind or a pocket. The text reads fine, so nothing in it gives the problem away. Stow Web asks Groq for `verbose_json`, which adds Whisper's own decode statistics, and flags a note that crosses Whisper's thresholds: **repetitive output** (compression ratio over 2.4), **mostly silence or noise** (no-speech probability over 0.6) or **low confidence** (average log-probability under −1.0), checked in that order. The flag shows in the status line after the recording, in History and on the note. It is a warning only. Nothing is blocked or retried. The limits and wording are Android Stow's, and the drift check compares them. Neither app has tuned them against real recordings yet. Notes saved before this have no statistics and are never flagged.
+
 ## Usage meter
 
 The block under the record screen shows use against Groq's Free tier limits from 2026-12-14: 100 requests a day per model, and for Whisper 30 minutes of audio an hour and 2 hours a day. It matches Android Stow 2.8.6: one line per kind of limit, highest percentage first, percentages only, and one time.

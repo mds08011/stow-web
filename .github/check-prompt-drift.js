@@ -29,7 +29,7 @@ const BRANCH = 'main';
 const HTML = path.join(__dirname, '..', 'index.html');
 
 /** Kotlin files this check reads, by basename. */
-const KT_FILES = ['PolishPresets.kt', 'AudioTranscriber.kt', 'TranscriptionPolisher.kt', 'MainActivity.kt'];
+const KT_FILES = ['PolishPresets.kt', 'AudioTranscriber.kt', 'TranscriptionPolisher.kt', 'MainActivity.kt', 'TranscriptionHistory.kt'];
 
 /** Multi-line prompts: JS const in index.html ↔ Kotlin val in PolishPresets.kt. */
 const PROMPTS = [
@@ -56,7 +56,10 @@ const CONSTANTS = [
 const NUMBERS = [
   { label: 'Length guard minimum chars', name: 'LENGTH_GUARD_MIN_CHARS', file: 'TranscriptionPolisher.kt' },
   { label: 'Length guard minimum ratio', name: 'LENGTH_GUARD_MIN_RATIO', file: 'TranscriptionPolisher.kt' },
-  { label: 'Length guard maximum ratio', name: 'LENGTH_GUARD_MAX_RATIO', file: 'TranscriptionPolisher.kt' }
+  { label: 'Length guard maximum ratio', name: 'LENGTH_GUARD_MAX_RATIO', file: 'TranscriptionPolisher.kt' },
+  { label: 'Quality: low-confidence logprob', name: 'LOGPROB_LIMIT', file: 'TranscriptionHistory.kt' },
+  { label: 'Quality: no-speech probability', name: 'NO_SPEECH_LIMIT', file: 'TranscriptionHistory.kt' },
+  { label: 'Quality: compression ratio', name: 'COMPRESSION_RATIO_LIMIT', file: 'TranscriptionHistory.kt' }
 ];
 
 const norm = s => s.replace(/\r\n?/g, '\n');
@@ -413,6 +416,30 @@ async function loadKotlin() {
       return calls.length > 0 &&
         calls.every(a => /,\s*(?:session\.)?preset\.id === ID_CLEAN_PROSE\s*$/.test(a));
     })() },
+    { label: 'Both ask Whisper for verbose_json',
+      ok: /form\.append\('response_format', 'verbose_json'\)/.test(html) &&
+        /addFormDataPart\("response_format", "verbose_json"\)/.test(kt['AudioTranscriber.kt']) },
+    // Same checks, same order, same words: the first limit crossed names the warning.
+    { label: 'Quality warnings match in order and wording', ok: attempt(() => {
+      // From the function's name to its fallthrough: `return null;` (JS) or
+      // `else -> null` (Kotlin).
+      const body = (src, start, stop) => {
+        const i = src.indexOf(start);
+        const j = i < 0 ? -1 : src.indexOf(stop, i);
+        if (j < 0) throw new Error('could not find ' + start + ' … ' + stop);
+        return src.slice(i, j);
+      };
+      const order = (text, quote) => {
+        const re = new RegExp('(COMPRESSION_RATIO_LIMIT|NO_SPEECH_LIMIT|LOGPROB_LIMIT)[\\s\\S]*?' + quote + '([^' + quote + ']+)' + quote, 'g');
+        const out = []; let m;
+        while ((m = re.exec(text))) out.push(m[1] + '=' + m[2]);
+        return out.join(', ');
+      };
+      const web = order(body(html, 'function qualityWarning(', 'return null;\n  }'), "'");
+      const android = order(body(kt['TranscriptionHistory.kt'], 'fun qualityWarning(', 'else -> null'), '"');
+      if (web !== android) console.error('    stow-web:  ' + web + '\n    android:   ' + android);
+      return web.split(', ').length === 3 && web === android;
+    }) },
     { label: 'Web guard compares the length ratio as Android does',
       ok: /if \(enforceLengthGuard && rawText\.length > LENGTH_GUARD_MIN_CHARS\) \{\s*const ratio = out\.length \/ rawText\.length;\s*if \(ratio < LENGTH_GUARD_MIN_RATIO \|\| ratio > LENGTH_GUARD_MAX_RATIO\) \{\s*throw /.test(html) },
     { label: 'Android applies the length guard to Clean prose only',

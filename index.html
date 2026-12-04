@@ -563,6 +563,7 @@ label.field > span.lbl {
   <section class="screen" id="screen-entry">
     <div class="card">
       <h2 id="entry-heading">Polished</h2>
+      <div class="status hidden" id="entry-quality" style="text-align:left"></div>
       <div class="md" id="entry-md"></div>
       <pre class="raw-text hidden" id="entry-raw"></pre>
       <textarea class="tall hidden" id="entry-edit" aria-label="Edit note"></textarea>
@@ -742,6 +743,16 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
   const LENGTH_GUARD_MIN_CHARS = 40;
   const LENGTH_GUARD_MIN_RATIO = 0.4;
   const LENGTH_GUARD_MAX_RATIO = 1.5;
+
+  /**
+   * Whisper's own decode thresholds (logprob_threshold, no_speech_threshold,
+   * compression_ratio_threshold). Past one of them a transcript is likely a
+   * fluent hallucination, which reads as fine. Mirrors TranscriptionHistory's
+   * constants in Android Stow, which are not yet tuned to real recordings either.
+   */
+  const LOGPROB_LIMIT = -1.0;
+  const NO_SPEECH_LIMIT = 0.6;
+  const COMPRESSION_RATIO_LIMIT = 2.4;
 
   const USAGE_LIMITS = { reqPerDay: 100, audioPerHour: 1800, audioPerDay: 7200, minBilled: 10, warn: 75 };
 
@@ -1052,7 +1063,8 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       durationSec: s.durationSec,
       presetId: s.preset && s.preset.id,
       presetName: s.preset && s.preset.name,
-      rawText: s.rawText || null
+      rawText: s.rawText || null,
+      quality: s.quality || null
     }));
   }
 
@@ -1228,7 +1240,8 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       durationSec: entry.durationSec == null ? null : Math.round(entry.durationSec),
       preset: entry.preset || '',
       rawText: clip(entry.rawText),
-      polishedText: entry.polishedText ? clip(entry.polishedText) : null
+      polishedText: entry.polishedText ? clip(entry.polishedText) : null,
+      quality: entry.quality || null
     };
     if (!record.rawText) return null;
     saveHistory([record].concat(loadHistory()));
@@ -1565,6 +1578,9 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     // poor audio, which is what produces fluent, confident nonsense.
     form.append('language', 'en');
     form.append('temperature', '0');
+    // verbose_json adds per-segment decode statistics, the only signal that a
+    // transcript is a hallucination. Same request as Android since v2.6.
+    form.append('response_format', 'verbose_json');
     const asrPrompt = buildAsrPrompt(jargon);
     if (asrPrompt) form.append('prompt', asrPrompt);
 
@@ -1578,7 +1594,47 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     const data = await res.json();
     const text = (data && typeof data.text === 'string') ? data.text.trim() : '';
     if (!text) throw new ApiError('Groq returned an empty transcript.', 0);
-    return text;
+    return { text: text, quality: decodeStats(data) };
+  }
+
+  /**
+   * The decode statistics from a verbose_json response, as Android's
+   * TranscriptionResponse.parse: the mean segment avg_logprob, and the worst
+   * no_speech_prob and compression_ratio. Missing or malformed values become
+   * null rather than failing, because a diagnostic must never cost a note.
+   * Returns null when there is nothing at all.
+   */
+  function decodeStats(data) {
+    const segs = data && Array.isArray(data.segments) ? data.segments : [];
+    const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+    const logprobs = [];
+    let noSpeech = null, compression = null;
+    segs.forEach(seg => {
+      if (!seg || typeof seg !== 'object') return;
+      const lp = num(seg.avg_logprob), ns = num(seg.no_speech_prob), cr = num(seg.compression_ratio);
+      if (lp !== null) logprobs.push(lp);
+      if (ns !== null && (noSpeech === null || ns > noSpeech)) noSpeech = ns;
+      if (cr !== null && (compression === null || cr > compression)) compression = cr;
+    });
+    const q = {
+      avgLogprob: logprobs.length ? logprobs.reduce((a, b) => a + b, 0) / logprobs.length : null,
+      maxNoSpeechProb: noSpeech,
+      maxCompressionRatio: compression
+    };
+    return (q.avgLogprob === null && noSpeech === null && compression === null) ? null : q;
+  }
+
+  /**
+   * Why a transcript may be unreliable, or null. Same checks in the same order
+   * as Android's qualityWarning: looping output first, then silence, then low
+   * confidence. Shown, never acted on: no block and no retry.
+   */
+  function qualityWarning(q) {
+    if (!q) return null;
+    if (q.maxCompressionRatio != null && q.maxCompressionRatio > COMPRESSION_RATIO_LIMIT) return 'repetitive output';
+    if (q.maxNoSpeechProb != null && q.maxNoSpeechProb > NO_SPEECH_LIMIT) return 'mostly silence or noise';
+    if (q.avgLogprob != null && q.avgLogprob < LOGPROB_LIMIT) return 'low confidence';
+    return null;
   }
 
   /**
@@ -1894,7 +1950,9 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       setRecordButton('busy', 'Transcribing…');
       el('status').textContent = 'Uploading and transcribing…';
       try {
-        session.rawText = await transcribe(session.blob, session.mime, apiKey, jargon, session.durationSec);
+        const heard = await transcribe(session.blob, session.mime, apiKey, jargon, session.durationSec);
+        session.rawText = heard.text;
+        session.quality = heard.quality;
       } catch (e) {
         failStage(humanError(e, 'Transcription'), 'Retry transcription', false, e);
         return;
@@ -1966,10 +2024,14 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       durationSec: session.durationSec,
       preset: session.preset.name,
       rawText: session.rawText,
-      polishedText: session.polishedText
+      polishedText: session.polishedText,
+      quality: session.quality || null
     });
     showResult(session.rawText, session.polishedText);
-    el('status').textContent = 'Saved to history';
+    const warning = qualityWarning(session.quality);
+    el('status').textContent = warning
+      ? 'Saved. Transcription may be unreliable: ' + warning + '.'
+      : 'Saved to history';
     setRecordButton('idle', 'Start recording');
     session = null;
     clearPersistedSession();
@@ -2007,6 +2069,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       durationSec: saved.durationSec,
       preset: preset,
       rawText: saved.rawText || null,
+      quality: saved.quality || null,
       polishedText: null
     };
 
@@ -2321,6 +2384,8 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       if (entry.durationSec != null) metaText += ' · ' + fmtDuration(entry.durationSec);
       if (entry.preset) metaText += ' · ' + entry.preset;
       if (!entry.polishedText) metaText += ' · raw only';
+      const warning = qualityWarning(entry.quality);
+      if (warning) metaText += ' · ⚠ ' + warning;
       meta.textContent = metaText;
 
       const preview = document.createElement('span');
@@ -2472,6 +2537,9 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     el('entry-edit-actions').classList.toggle('hidden', !editing);
     el('entry-actions').classList.toggle('hidden', editing);
     el('entry-delete-row').classList.toggle('hidden', editing);
+    const warning = qualityWarning(entry.quality);
+    el('entry-quality').textContent = warning ? '⚠ Transcription may be unreliable: ' + warning + '.' : '';
+    el('entry-quality').classList.toggle('hidden', !warning);
     if (editing) {
       el('entry-heading').textContent = entry.polishedText ? 'Editing polished text' : 'Editing transcript';
       el('entry-md').classList.add('hidden');
