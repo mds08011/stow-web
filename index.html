@@ -171,7 +171,7 @@ button.icon:hover { color: var(--text); }
 @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none !important } }
 
-select, input[type=text], input[type=password], textarea {
+select, input[type=text], input[type=password], input[type=search], textarea {
   font: inherit;
   color: var(--text);
   background: var(--surface);
@@ -549,10 +549,12 @@ label.field > span.lbl {
   <!-- ── History ─────────────────────────────────────────────── -->
   <section class="screen" id="screen-history">
     <div class="card">
+      <input type="search" id="history-search" placeholder="Search notes…" aria-label="Search notes" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-bottom:6px">
       <ul class="list" id="history-list"></ul>
       <div id="history-empty" class="empty">No sessions yet.</div>
     </div>
     <div class="row">
+      <button id="btn-history-export">Export all</button>
       <button class="danger" id="btn-history-clear">Clear all history</button>
     </div>
   </section>
@@ -1222,6 +1224,51 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
 
   function deleteHistory(id) {
     saveHistory(loadHistory().filter(e => e.id !== id));
+  }
+
+  /**
+   * The matching rule for history search, as Android's filterEntries: case-
+   * insensitive on the raw and polished text, and the timestamp as shown, so
+   * "2026-12-04" finds a day's notes. An empty query matches everything.
+   */
+  function filterHistory(entries, query) {
+    const q = (query || '').trim();
+    if (!q) return entries;
+    const lower = q.toLowerCase();
+    const has = v => typeof v === 'string' && v.toLowerCase().indexOf(lower) !== -1;
+    return entries.filter(e => has(e.rawText) || has(e.polishedText) || fmtTimestamp(e.at).indexOf(q) !== -1);
+  }
+
+  /**
+   * One note as plain text, in Android's export format:
+   *
+   *   --- 2026-12-04 07:41 · 1m 5s (polished) ---
+   *   The polished text.
+   *
+   *   [Raw]
+   *   The raw transcript.
+   */
+  function exportBlock(e) {
+    const raw = String(e.rawText || '');
+    // Blank counts as no polish, as Android's isNullOrBlank does.
+    const polished = (typeof e.polishedText === 'string' && e.polishedText.trim()) ? e.polishedText : null;
+    let head = '--- ' + fmtTimestamp(e.at);
+    if (typeof e.durationSec === 'number' && e.durationSec >= 0) {
+      const secs = Math.round(e.durationSec);
+      const m = Math.floor(secs / 60), sec = secs % 60;
+      head += ' · ' + (m > 0 ? m + 'm ' + sec + 's' : sec + 's');
+    }
+    if (polished) head += ' (polished)';
+    let out = head + ' ---\n' + (polished || raw).trim() + '\n';
+    if (polished && polished !== raw) {
+      out += '\n[Raw]\n' + raw.trim() + '\n';
+    }
+    return out;
+  }
+
+  /** Every saved note, newest first, one block each. Same as Android's Export all. */
+  function exportAllHistory() {
+    return loadHistory().map(exportBlock).join('\n');
   }
 
   // ══ Markdown ════════════════════════════════════════════════
@@ -2216,11 +2263,15 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
 
   // ══ History rendering ═══════════════════════════════════════
   function renderHistory() {
-    const entries = loadHistory();
+    const all = loadHistory();
+    const entries = filterHistory(all, el('history-search').value);
     const list = el('history-list');
     list.innerHTML = '';
+    el('history-empty').textContent = all.length ? 'No notes match.' : 'No sessions yet.';
     el('history-empty').classList.toggle('hidden', entries.length > 0);
-    el('btn-history-clear').disabled = entries.length === 0;
+    el('history-search').hidden = all.length === 0;
+    el('btn-history-clear').disabled = all.length === 0;
+    el('btn-history-export').disabled = all.length === 0;
 
     entries.forEach(entry => {
       const li = document.createElement('li');
@@ -2318,7 +2369,11 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
   });
 
   el('btn-settings').addEventListener('click', () => showScreen('settings'));
-  el('btn-history').addEventListener('click', () => showScreen('history'));
+  el('btn-history').addEventListener('click', () => {
+    // A fresh visit starts unfiltered. Coming back from a note keeps the search.
+    el('history-search').value = '';
+    showScreen('history');
+  });
   el('btn-back').addEventListener('click', goBack);
 
   el('btn-copy').addEventListener('click', () => copyText(resultText()));
@@ -2393,6 +2448,13 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     refreshPresetSelect();
     toast('Preset deleted');
     goBack();
+  });
+
+  el('history-search').addEventListener('input', renderHistory);
+  el('btn-history-export').addEventListener('click', () => {
+    const text = exportAllHistory();
+    if (!text) { toast('Nothing to export'); return; }
+    shareText(text);
   });
 
   el('btn-history-clear').addEventListener('click', () => {

@@ -177,7 +177,9 @@ Settings and history are `localStorage`; an unfinished recording's audio is Inde
 
 History is capped so it can never overflow the quota: 50 sessions maximum, 400 KB serialized maximum, and 20,000 characters per stored text. Whichever binds first wins, oldest dropped. If a write is rejected anyway, the list is halved until it fits.
 
-Clearing Safari's website data wipes all of it, including your key. There is no sync and no export in v1.
+**Search** sits at the top of History. It matches the raw and polished text, ignoring case, and the timestamp as shown, so `2026-12-04` finds that day's notes. **Export all** hands every saved note to the share sheet as plain text, newest first, in Android Stow's export format: a `--- 2026-12-04 07:41 · 1m 5s (polished) ---` line, the text, and the raw transcript under `[Raw]` when it differs. Where the browser has no share sheet, it is copied instead.
+
+Clearing Safari's website data wipes all of it, including your key. There is no sync. Export all before clearing anything you want to keep.
 
 ## Left out of v1
 
@@ -189,8 +191,6 @@ Deliberately not ported from Android Stow:
 - **Legacy `Stow_Log.txt` migration** — nothing to migrate on a fresh install.
 - **Editing the result text in place** and saving edits back to history — read-only view in v1.
 - **Re-polish a history entry with a different preset** — you can copy the raw transcript out, but there is no in-app re-run.
-- **Search across history**.
-- **Export all sessions as one text blob**.
 - **Offline support** — no service worker in v1 by design, and the app is useless offline anyway since both stages are API calls.
 
 ## Browser notes
