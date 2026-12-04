@@ -571,6 +571,11 @@ label.field > span.lbl {
         <button id="btn-entry-toggle-raw">Raw</button>
       </div>
       <div class="row" style="margin-top:8px">
+        <select id="entry-preset" aria-label="Preset to re-polish with"></select>
+        <button class="shrink" id="btn-entry-repolish">Re-polish</button>
+      </div>
+      <div class="status" id="entry-status" aria-live="polite"></div>
+      <div class="row" style="margin-top:8px">
         <button class="danger" id="btn-entry-delete">Delete this session</button>
       </div>
     </div>
@@ -1224,6 +1229,30 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
 
   function deleteHistory(id) {
     saveHistory(loadHistory().filter(e => e.id !== id));
+  }
+
+  /**
+   * Replaces one saved entry by id, and never costs any other entry. Returns
+   * 'ok', 'gone' (deleted meanwhile) or 'full' (the new text does not fit).
+   *
+   * Deliberately not saveHistory: that trims the oldest entries to fit, and
+   * clears the list when even that fails, which is right for adding a note but
+   * not for changing one. The list was stored whole before the change, so a
+   * change that does not fit is refused and storage is left as it was.
+   */
+  function updateHistory(updated) {
+    const all = loadHistory();
+    if (!all.some(e => e.id === updated.id)) return 'gone';
+    const json = JSON.stringify(all.map(e => e.id === updated.id ? updated : e));
+    if (json.length > HISTORY_MAX_BYTES) return 'full';
+    return lsSet(KEYS.history, json) ? 'ok' : 'full';
+  }
+
+  /** Why an update was not saved, for the user. */
+  function updateRefusal(result) {
+    return result === 'gone'
+      ? 'This note was deleted, so the change was not saved.'
+      : 'Storage is full, so the change was not saved. The saved note is unchanged.';
   }
 
   /**
@@ -2317,8 +2346,65 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     const entry = loadHistory().find(e => e.id === id);
     if (!entry) { toast('Session no longer exists'); return; }
     entryState = { entry: entry, showRaw: !entry.polishedText };
+    fillEntryPresets();
+    el('entry-status').textContent = '';
     paintEntry();
     showScreen('entry');
+  }
+
+  /** The re-polish picker starts on the preset selected for new recordings. */
+  function fillEntryPresets() {
+    const sel = el('entry-preset');
+    const selected = getSelectedPreset();
+    sel.innerHTML = '';
+    getPresets().forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (p.id === selected.id) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  /**
+   * Polishes a saved note's raw transcript again, with the preset picked on
+   * this screen, and replaces its polished text. As on Android, a failure
+   * leaves the saved note exactly as it was: an existing polish is never
+   * overwritten by a failed one.
+   */
+  async function rePolishEntry() {
+    const entry = entryState.entry;
+    if (!entry) return;
+    const apiKey = getApiKey();
+    if (!apiKey) { el('entry-status').textContent = 'Add your Groq API key in Settings first.'; return; }
+    const preset = getPresets().find(p => p.id === el('entry-preset').value) || getSelectedPreset();
+    // The user may open another note while this runs. Its result belongs on
+    // this note's screen, and anywhere else it is a toast.
+    const here = () => !!(entryState.entry && entryState.entry.id === entry.id);
+    const say = msg => { if (here()) el('entry-status').textContent = msg; else toast(msg); };
+    const btn = el('btn-entry-repolish');
+    btn.disabled = true;
+    btn.textContent = 'Polishing…';
+    el('entry-status').textContent = 'Re-polishing with "' + preset.name + '"…';
+    try {
+      const polished = await polish(
+        entry.rawText, apiKey, buildSystemPrompt(preset, getJargon()), getPolishModel(),
+        preset.id === ID_CLEAN_PROSE
+      );
+      const updated = Object.assign({}, entry, { polishedText: clip(polished), preset: preset.name });
+      const result = updateHistory(updated);
+      if (result !== 'ok') { say(updateRefusal(result)); return; }
+      if (here()) {
+        entryState = { entry: updated, showRaw: false };
+        paintEntry();
+      }
+      say('Re-polished with "' + preset.name + '".');
+    } catch (e) {
+      say(humanError(e, 'Re-polish') + ' The saved note is unchanged.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Re-polish';
+    }
   }
 
   function paintEntry() {
@@ -2470,6 +2556,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     entryState.showRaw = !entryState.showRaw;
     paintEntry();
   });
+  el('btn-entry-repolish').addEventListener('click', rePolishEntry);
   el('btn-entry-delete').addEventListener('click', () => {
     if (!entryState.entry) return;
     if (!confirm('Delete this session? This cannot be undone.')) return;

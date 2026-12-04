@@ -179,6 +179,8 @@ History is capped so it can never overflow the quota: 50 sessions maximum, 400 K
 
 **Search** sits at the top of History. It matches the raw and polished text, ignoring case, and the timestamp as shown, so `2026-12-04` finds that day's notes. **Export all** hands every saved note to the share sheet as plain text, newest first, in Android Stow's export format: a `--- 2026-12-04 07:41 · 1m 5s (polished) ---` line, the text, and the raw transcript under `[Raw]` when it differs. Where the browser has no share sheet, it is copied instead.
 
+**Re-polish** is on each saved note. Pick a preset, which starts on the one selected for new recordings, and tap Re-polish: the raw transcript is polished again and the note's polished text and preset are replaced. As with a new recording, Clean prose is length-checked. If the polish fails for any reason, the saved note is left exactly as it was.
+
 Clearing Safari's website data wipes all of it, including your key. There is no sync. Export all before clearing anything you want to keep.
 
 ## Left out of v1
@@ -190,7 +192,6 @@ Deliberately not ported from Android Stow:
 - **Auto-copy on transcribe** — iOS only allows clipboard writes from a user gesture, so copying is a tap on the Copy button instead of automatic.
 - **Legacy `Stow_Log.txt` migration** — nothing to migrate on a fresh install.
 - **Editing the result text in place** and saving edits back to history — read-only view in v1.
-- **Re-polish a history entry with a different preset** — you can copy the raw transcript out, but there is no in-app re-run.
 - **Offline support** — no service worker in v1 by design, and the app is useless offline anyway since both stages are API calls.
 
 ## Browser notes
