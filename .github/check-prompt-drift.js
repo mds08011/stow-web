@@ -29,7 +29,7 @@ const BRANCH = 'main';
 const HTML = path.join(__dirname, '..', 'index.html');
 
 /** Kotlin files this check reads, by basename. */
-const KT_FILES = ['PolishPresets.kt', 'AudioTranscriber.kt', 'TranscriptionPolisher.kt'];
+const KT_FILES = ['PolishPresets.kt', 'AudioTranscriber.kt', 'TranscriptionPolisher.kt', 'MainActivity.kt'];
 
 /** Multi-line prompts: JS const in index.html ↔ Kotlin val in PolishPresets.kt. */
 const PROMPTS = [
@@ -52,7 +52,22 @@ const CONSTANTS = [
   { label: 'Polish model', js: 'MODELS.polish', kt: 'MODEL', file: 'TranscriptionPolisher.kt' }
 ];
 
+/** Numeric constants that must match: JS `const NAME = n;` ↔ Kotlin `const val NAME = n`. */
+const NUMBERS = [
+  { label: 'Length guard minimum chars', name: 'LENGTH_GUARD_MIN_CHARS', file: 'TranscriptionPolisher.kt' },
+  { label: 'Length guard minimum ratio', name: 'LENGTH_GUARD_MIN_RATIO', file: 'TranscriptionPolisher.kt' },
+  { label: 'Length guard maximum ratio', name: 'LENGTH_GUARD_MAX_RATIO', file: 'TranscriptionPolisher.kt' }
+];
+
 const norm = s => s.replace(/\r\n?/g, '\n');
+
+/** Reads a number declared as `const NAME = n` (JS) or `const val NAME = n` (Kotlin). */
+function numberConst(src, decl, name, where) {
+  // The literal must end the statement, so `40 * 10` is not read as 40.
+  const m = new RegExp(decl + ' ' + name + '\\s*=\\s*(-?[0-9][0-9_.]*)[fFdDlL]?[ \\t]*;?[ \\t]*(?://.*)?$', 'm').exec(src);
+  if (!m) throw new Error(where + ': no numeric constant named ' + name);
+  return Number(m[1].replace(/_/g, ''));
+}
 
 /**
  * Reads a Kotlin `val NAME = """ … """.trimMargin()` block.
@@ -286,6 +301,20 @@ async function loadKotlin() {
     }
   }
 
+  console.log('\nShared numbers');
+  for (const { label, name, file } of NUMBERS) {
+    const web = numberConst(html, 'const', name, 'index.html');
+    const android = numberConst(kt[file], 'const val', name, file);
+    if (web === android) {
+      console.log('  ok    ' + label + ' = ' + web);
+    } else {
+      failed++;
+      console.error('  DRIFT ' + label);
+      console.error('    stow-web:  ' + web);
+      console.error('    android:   ' + android + '  (' + file + ')');
+    }
+  }
+
   console.log('\nPolish request');
   const markers = {
     TRANSCRIPT_START: jsConst(html, 'TRANSCRIPT_START'),
@@ -346,6 +375,35 @@ async function loadKotlin() {
     { label: 'Web sends the marked user message',
       ok: /\{ role: 'user', content: polishUserMessage\(rawText\) \}/.test(html) &&
         !/role: 'user', content: rawText/.test(html) },
+    // Every web call of polish(), however it is written, must end with the
+    // Clean-prose test as its guard argument.
+    { label: 'Web applies the length guard to Clean prose only', ok: (() => {
+      const calls = [];
+      const re = /(?<![\w.])polish\(/g;
+      let m;
+      while ((m = re.exec(html))) {
+        if (/function\s+$/.test(html.slice(Math.max(0, m.index - 16), m.index))) continue;
+        let depth = 1, i = re.lastIndex;
+        while (depth && i < html.length) { const c = html[i++]; if (c === '(') depth++; else if (c === ')') depth--; }
+        calls.push(html.slice(re.lastIndex, i - 1));
+      }
+      return calls.length > 0 &&
+        calls.every(a => /,\s*(?:session\.)?preset\.id === ID_CLEAN_PROSE\s*$/.test(a));
+    })() },
+    { label: 'Web guard compares the length ratio as Android does',
+      ok: /if \(enforceLengthGuard && rawText\.length > LENGTH_GUARD_MIN_CHARS\) \{\s*const ratio = out\.length \/ rawText\.length;\s*if \(ratio < LENGTH_GUARD_MIN_RATIO \|\| ratio > LENGTH_GUARD_MAX_RATIO\) \{\s*throw /.test(html) },
+    { label: 'Android applies the length guard to Clean prose only',
+      // Every polisher.polish( call (Polish and Re-polish) must pass the
+      // argument, because it defaults to false when left out.
+      ok: (() => {
+        const main = kt['MainActivity.kt'] || '';
+        const calls = (main.match(/polisher\.polish\(/g) || []).length;
+        const sites = main.match(/enforceLengthGuard\s*=\s*[^,\n]+/g) || [];
+        return calls > 0 && sites.length === calls &&
+          sites.every(x => /^enforceLengthGuard = preset\.id == PolishPresets\.ID_CLEAN_PROSE\s*$/.test(x));
+      })() },
+    { label: 'Android guard compares the length ratio',
+      ok: /if \(enforceLengthGuard && rawText\.length > LENGTH_GUARD_MIN_CHARS\) \{\s*val ratio = polished\.length\.toDouble\(\) \/ rawText\.length\s*if \(ratio < LENGTH_GUARD_MIN_RATIO \|\| ratio > LENGTH_GUARD_MAX_RATIO\) \{\s*onError\(/.test(kt['TranscriptionPolisher.kt']) },
     { label: 'Android sends the marked user message',
       ok: /put\("role", "user"\)\s*put\("content", userMessage\)/.test(kt['TranscriptionPolisher.kt']) }
   ];

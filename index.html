@@ -717,6 +717,17 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
    * for Whisper 30 minutes of audio an hour and 2 hours a day. Groq bills a clip
    * under 10 seconds as 10. Mirrors GroqUsage in Android Stow (2.8.6).
    */
+  /**
+   * Clean prose promises light cleanup, so a result far shorter or longer than
+   * the transcript is rejected rather than trusted: "light cleanup only" becomes
+   * a property of the app, not of a prompt the model can drift from. Notes of
+   * 40 characters or fewer are exempt, since filler removal alone swings the
+   * ratio too far to judge. Mirrors TranscriptionPolisher.LENGTH_GUARD_*.
+   */
+  const LENGTH_GUARD_MIN_CHARS = 40;
+  const LENGTH_GUARD_MIN_RATIO = 0.4;
+  const LENGTH_GUARD_MAX_RATIO = 1.5;
+
   const USAGE_LIMITS = { reqPerDay: 100, audioPerHour: 1800, audioPerDay: 7200, minBilled: 10, warn: 75 };
 
   /**
@@ -1504,8 +1515,11 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
    *
    * @param model the chat model id — Settings → Polish model, defaulting to
    *   MODELS.polish. Carried onto any ApiError so the failure can name it.
+   * @param enforceLengthGuard reject output far shorter or longer than the
+   *   input. Only for Clean prose: a custom preset may restructure the text and
+   *   legitimately change its length.
    */
-  async function polish(rawText, apiKey, systemPrompt, model) {
+  async function polish(rawText, apiKey, systemPrompt, model, enforceLengthGuard) {
     model = (model || '').trim();
     if (!model) throw new ApiError('No polish model set. Check Settings → Polish model.', 0);
 
@@ -1565,6 +1579,16 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       );
     }
     if (!out) throw new ApiError('Polish returned no content.', 0, 0, model);
+    if (enforceLengthGuard && rawText.length > LENGTH_GUARD_MIN_CHARS) {
+      const ratio = out.length / rawText.length;
+      if (ratio < LENGTH_GUARD_MIN_RATIO || ratio > LENGTH_GUARD_MAX_RATIO) {
+        throw new ApiError(
+          'Polish changed the text too much (' + Math.round(ratio * 100) +
+          '% of the original length), so it was not used.',
+          0, 0, model
+        );
+      }
+    }
     return out;
   }
 
@@ -1788,7 +1812,8 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     el('status').textContent = 'Polishing with "' + session.preset.name + '"…';
     try {
       session.polishedText = await polish(
-        session.rawText, apiKey, buildSystemPrompt(session.preset, jargon), getPolishModel()
+        session.rawText, apiKey, buildSystemPrompt(session.preset, jargon), getPolishModel(),
+        session.preset.id === ID_CLEAN_PROSE
       );
     } catch (e) {
       // rawAvailable, so failStage shows the raw transcript behind the banner —
