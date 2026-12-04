@@ -181,6 +181,8 @@ History is capped so it can never overflow the quota: 50 sessions maximum, 400 K
 
 **Re-polish** is on each saved note. Pick a preset, which starts on the one selected for new recordings, and tap Re-polish: the raw transcript is polished again and the note's polished text and preset are replaced. As with a new recording, Clean prose is length-checked. If the polish fails for any reason, the saved note is left exactly as it was.
 
+**Edit** is on each saved note too. As on Android, it edits the polished text when the note has one and the raw transcript only when it has not, so the raw transcript stays what Whisper heard and can still be re-polished. A note cannot be saved empty. Use Delete to remove one. Leaving with unsaved edits asks first. The result card on the record screen stays read-only: a note is in History the moment it is saved, so edit it there.
+
 Clearing Safari's website data wipes all of it, including your key. There is no sync. Export all before clearing anything you want to keep.
 
 ## Left out of v1
@@ -191,7 +193,6 @@ Deliberately not ported from Android Stow:
 - **Persistent notification with a Stop action** — same reason.
 - **Auto-copy on transcribe** — iOS only allows clipboard writes from a user gesture, so copying is a tap on the Copy button instead of automatic.
 - **Legacy `Stow_Log.txt` migration** — nothing to migrate on a fresh install.
-- **Editing the result text in place** and saving edits back to history — read-only view in v1.
 - **Offline support** — no service worker in v1 by design, and the app is useless offline anyway since both stages are API calls.
 
 ## Browser notes

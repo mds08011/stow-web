@@ -565,17 +565,25 @@ label.field > span.lbl {
       <h2 id="entry-heading">Polished</h2>
       <div class="md" id="entry-md"></div>
       <pre class="raw-text hidden" id="entry-raw"></pre>
-      <div class="row" style="margin-top:14px">
-        <button id="btn-entry-copy">Copy</button>
-        <button id="btn-entry-share">Share</button>
-        <button id="btn-entry-toggle-raw">Raw</button>
+      <textarea class="tall hidden" id="entry-edit" aria-label="Edit note"></textarea>
+      <div class="row hidden" id="entry-edit-actions" style="margin-top:14px">
+        <button class="primary" id="btn-entry-save">Save</button>
+        <button id="btn-entry-cancel">Cancel</button>
       </div>
-      <div class="row" style="margin-top:8px">
-        <select id="entry-preset" aria-label="Preset to re-polish with"></select>
-        <button class="shrink" id="btn-entry-repolish">Re-polish</button>
+      <div id="entry-actions">
+        <div class="row" style="margin-top:14px">
+          <button id="btn-entry-copy">Copy</button>
+          <button id="btn-entry-share">Share</button>
+          <button id="btn-entry-toggle-raw">Raw</button>
+          <button id="btn-entry-edit">Edit</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <select id="entry-preset" aria-label="Preset to re-polish with"></select>
+          <button class="shrink" id="btn-entry-repolish">Re-polish</button>
+        </div>
       </div>
       <div class="status" id="entry-status" aria-live="polite"></div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" id="entry-delete-row" style="margin-top:8px">
         <button class="danger" id="btn-entry-delete">Delete this session</button>
       </div>
     </div>
@@ -2340,16 +2348,60 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     });
   }
 
-  let entryState = { entry: null, showRaw: false };
+  let entryState = { entry: null, showRaw: false, editing: false };
 
   function openEntry(id) {
     const entry = loadHistory().find(e => e.id === id);
     if (!entry) { toast('Session no longer exists'); return; }
-    entryState = { entry: entry, showRaw: !entry.polishedText };
+    entryState = { entry: entry, showRaw: !entry.polishedText, editing: false };
     fillEntryPresets();
     el('entry-status').textContent = '';
     paintEntry();
     showScreen('entry');
+  }
+
+  /**
+   * Editing works as on Android: it edits the polished text when the note has
+   * one, and the raw transcript only when it has not, so the raw transcript
+   * stays what Whisper heard and can be re-polished from.
+   */
+  function editedField(entry) { return entry.polishedText ? 'polishedText' : 'rawText'; }
+
+  function startEditEntry() {
+    const entry = entryState.entry;
+    if (!entry) return;
+    entryState.editing = true;
+    el('entry-edit').value = entry[editedField(entry)];
+    el('entry-status').textContent = '';
+    paintEntry();
+    el('entry-edit').focus();
+  }
+
+  function entryEditDirty() {
+    const entry = entryState.entry;
+    return !!(entryState.editing && entry && el('entry-edit').value !== entry[editedField(entry)]);
+  }
+
+  function stopEditEntry() {
+    entryState.editing = false;
+    paintEntry();
+  }
+
+  function saveEditEntry() {
+    const entry = entryState.entry;
+    if (!entry) return;
+    const text = el('entry-edit').value.trim();
+    // A note with no raw text is dropped from history on load, so saving a
+    // blank transcript would delete the note without saying so. Delete is
+    // there for that.
+    if (!text) { el('entry-status').textContent = 'A note cannot be empty. Use Delete to remove it.'; return; }
+    const updated = Object.assign({}, entry, { [editedField(entry)]: clip(text) });
+    const result = updateHistory(updated);
+    // The text stays in the editor on a refusal, so nothing typed is lost.
+    if (result !== 'ok') { el('entry-status').textContent = updateRefusal(result); return; }
+    entryState = { entry: updated, showRaw: false, editing: false };
+    paintEntry();
+    el('entry-status').textContent = 'Edits saved.';
   }
 
   /** The re-polish picker starts on the preset selected for new recordings. */
@@ -2385,6 +2437,9 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     const btn = el('btn-entry-repolish');
     btn.disabled = true;
     btn.textContent = 'Polishing…';
+    // Editing waits for the result: a re-polish landing mid-edit would
+    // otherwise replace the text being edited.
+    el('btn-entry-edit').disabled = true;
     el('entry-status').textContent = 'Re-polishing with "' + preset.name + '"…';
     try {
       const polished = await polish(
@@ -2395,7 +2450,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       const result = updateHistory(updated);
       if (result !== 'ok') { say(updateRefusal(result)); return; }
       if (here()) {
-        entryState = { entry: updated, showRaw: false };
+        entryState = { entry: updated, showRaw: false, editing: false };
         paintEntry();
       }
       say('Re-polished with "' + preset.name + '".');
@@ -2404,12 +2459,25 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     } finally {
       btn.disabled = false;
       btn.textContent = 'Re-polish';
+      el('btn-entry-edit').disabled = false;
     }
   }
 
   function paintEntry() {
     const entry = entryState.entry;
     if (!entry) return;
+    // Coerced: classList.toggle(name, undefined) flips instead of setting.
+    const editing = !!entryState.editing;
+    el('entry-edit').classList.toggle('hidden', !editing);
+    el('entry-edit-actions').classList.toggle('hidden', !editing);
+    el('entry-actions').classList.toggle('hidden', editing);
+    el('entry-delete-row').classList.toggle('hidden', editing);
+    if (editing) {
+      el('entry-heading').textContent = entry.polishedText ? 'Editing polished text' : 'Editing transcript';
+      el('entry-md').classList.add('hidden');
+      el('entry-raw').classList.add('hidden');
+      return;
+    }
     const hasPolished = !!entry.polishedText;
     const showRaw = entryState.showRaw || !hasPolished;
     el('entry-heading').textContent = showRaw
@@ -2460,7 +2528,11 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     el('history-search').value = '';
     showScreen('history');
   });
-  el('btn-back').addEventListener('click', goBack);
+  el('btn-back').addEventListener('click', () => {
+    if (entryEditDirty() && !confirm('Discard your edits?')) return;
+    entryState.editing = false;
+    goBack();
+  });
 
   el('btn-copy').addEventListener('click', () => copyText(resultText()));
   el('btn-share').addEventListener('click', () => shareText(resultText()));
@@ -2557,6 +2629,12 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     paintEntry();
   });
   el('btn-entry-repolish').addEventListener('click', rePolishEntry);
+  el('btn-entry-edit').addEventListener('click', startEditEntry);
+  el('btn-entry-save').addEventListener('click', saveEditEntry);
+  el('btn-entry-cancel').addEventListener('click', () => {
+    if (entryEditDirty() && !confirm('Discard your edits?')) return;
+    stopEditEntry();
+  });
   el('btn-entry-delete').addEventListener('click', () => {
     if (!entryState.entry) return;
     if (!confirm('Delete this session? This cannot be undone.')) return;
