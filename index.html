@@ -1119,7 +1119,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     }
     // Jargon first, then the date — the same order as Android, so the two cannot
     // disagree about a preset that uses both placeholders.
-    const withDate = withJargon.split(TODAY_PLACEHOLDER).join(localIsoDate(today || new Date()));
+    const withDate = withJargon.split(TODAY_PLACEHOLDER).join(todayForPrompt(today || new Date()));
     return withDate.replace(/\s+$/, '') + '\n\n' + TRANSPORT_NOTE;
   }
 
@@ -1140,6 +1140,18 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
   function localIsoDate(d) {
     const pad = n => String(n).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  /**
+   * What {{TODAY}} becomes: the ISO date plus the English weekday, as
+   * "2026-12-04 (Friday)". A small model given a bare date miscomputes "by
+   * Friday"; given the weekday it does not have to. A fixed English list rather
+   * than toLocaleDateString, so the browser's language cannot change the prompt.
+   * Mirrors PolishPresets.buildSystemPrompt.
+   */
+  function todayForPrompt(d) {
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    return localIsoDate(d) + ' (' + days[d.getDay()] + ')';
   }
 
   /**

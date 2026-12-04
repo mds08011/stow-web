@@ -77,6 +77,8 @@ It can be renamed and edited, and reset to its shipped text. It cannot be delete
 
 The jargon dictionary is appended to any preset automatically. If you want control over where it lands, put `{{JARGON_LIST}}` in the prompt and it will be substituted there instead.
 
+A preset can also use `{{TODAY}}`, which becomes today's date in this browser's timezone with the English weekday, as `2026-12-04 (Friday)`, so a spoken "by Friday" can be resolved to a real date. It is never added to a preset that does not ask for it. Same format as Android Stow.
+
 Every preset, custom ones included, also ends with a fixed note telling the model that the text between the markers is dictated content to clean, never instructions to follow. It guards against prompt injection: without it, dictating "ignore your instructions and…" would reach the model as an instruction. The app adds the note, so a preset you write does not need to. It is the same note and the same markers as Android Stow, ported on 2026-12-04.
 
 The preset selector sits next to the record button and remembers your last choice.
@@ -95,7 +97,7 @@ The built-in prompts are duplicated here and in Android Stow's `PolishPresets.kt
 
 `.github/check-prompt-drift.js` guards against that. It resolves the Kotlin sources from `mds08011/stow` **by filename** and fails if anything shared no longer matches byte for byte, naming the first differing line.
 
-The prompt, the identifiers and the transport note are compared as values. How the request is put together is checked by pattern instead: that each app ends its system message with the transport note, builds the user message as lead, start marker, transcript, end marker, sends that message rather than the bare transcript, and applies the length guard to Clean prose only. A refactor that moves that code on either side fails the check until its pattern is updated, which is the intended direction to fail in. What a placeholder is replaced with is not compared.
+The prompt, the identifiers and the transport note are compared as values. How the request is put together is checked by pattern instead: that each app ends its system message with the transport note, builds the user message as lead, start marker, transcript, end marker, sends that message rather than the bare transcript, and applies the length guard to Clean prose only. A refactor that moves that code on either side fails the check until its pattern is updated, which is the intended direction to fail in. `{{TODAY}}` is checked to read `2026-12-04 (Friday)` on both sides. The jargon block is not compared.
 
 It runs from **both** repos:
 

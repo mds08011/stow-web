@@ -353,13 +353,16 @@ async function loadKotlin() {
   // The note and the message only count if they are what gets sent. These are
   // source patterns, not evaluation, so a refactor that moves them fails loudly
   // here rather than passing quietly: update the pattern and the other app.
+  // A wiring check that throws (a function now calls something this script
+  // does not supply) is reported as that check failing, not as a crash.
+  const attempt = fn => { try { return fn(); } catch (e) { console.error('  ' + e.message); return false; } };
   const wiring = [
-    { label: 'Web system message ends with the transport note', ok: (() => {
+    { label: 'Web system message ends with the transport note', ok: attempt(() => {
       const build = jsFunction(html, 'buildSystemPrompt', Object.assign({
         JARGON_PLACEHOLDER: jsConst(html, 'JARGON_PLACEHOLDER'),
         TODAY_PLACEHOLDER: jsConst(html, 'TODAY_PLACEHOLDER'),
         TRANSPORT_NOTE: webNote,
-        localIsoDate: () => '2026-01-01'
+        todayForPrompt: () => '2026-01-01 (Thursday)'
       }, markers));
       return [
         { prompt: 'Clean it.' }, { prompt: 'Clean it.\n\n  ' }, { prompt: 'Terms {{JARGON_LIST}}' }
@@ -369,7 +372,27 @@ async function loadKotlin() {
         const head = out.slice(0, out.length - webNote.length - 2);
         return out.endsWith('\n\n' + webNote) && !/\s$/.test(head);
       }));
-    })() },
+    }) },
+    { label: 'Web {{TODAY}} reads "YYYY-MM-DD (Weekday)"', ok: attempt(() => {
+      const localIsoDate = jsFunction(html, 'localIsoDate', {});
+      const today = jsFunction(html, 'todayForPrompt', { localIsoDate: localIsoDate });
+      // Late evening in a zone behind UTC, where a UTC slip shows: 11:30 PM
+      // Pacific on Friday is already Saturday in UTC. CI itself runs in UTC.
+      const tz = process.env.TZ;
+      process.env.TZ = 'America/Los_Angeles';
+      try {
+        if (today(new Date(2026, 11, 4, 23, 30)) !== '2026-12-04 (Friday)') return false;
+        if (today(new Date(2027, 0, 3, 23, 30)) !== '2027-01-03 (Sunday)') return false;
+      } finally {
+        if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
+      }
+      return /split\(TODAY_PLACEHOLDER\)\.join\(todayForPrompt\(/.test(html);
+    }) },
+    { label: 'Android {{TODAY}} reads "YYYY-MM-DD (Weekday)"',
+      ok: /getDisplayName\(TextStyle\.FULL, Locale\.ENGLISH\)/.test(kt['PolishPresets.kt']) &&
+        // The device's own date, never a fixed zone.
+        /today: LocalDate = LocalDate\.now\(\)/.test(kt['PolishPresets.kt']) &&
+        /replace\(TODAY_PLACEHOLDER, "\$today \(\$weekday\)"\)/.test(kt['PolishPresets.kt']) },
     { label: 'Android system message ends with the transport note',
       ok: /return withDate\.trimEnd\(\) \+ "\\n\\n" \+ TRANSPORT_NOTE\s*\}/.test(kt['PolishPresets.kt']) },
     { label: 'Web sends the marked user message',
