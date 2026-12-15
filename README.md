@@ -144,6 +144,10 @@ Errors are translated rather than dumped: a 401 says the key was rejected, a 429
 
 **The recording outlives the tab.** The audio blob is written to IndexedDB as soon as recording stops — before the first upload, not after it fails — and again once a transcript comes back. If the tab is reloaded, crashes, or is evicted by iPadOS while a session is unfinished, the next launch offers it back with **Transcribe it** / **Polish it** and **Discard**. Resuming picks up from the furthest stage reached, so a crash after transcription does not pay for the same transcription twice. The record is deleted once the session is saved or discarded.
 
+**So does a recording in progress.** Each one-second chunk is written to IndexedDB as it is captured, so a tab evicted or crashed in the middle of a long note loses about a second, not the note. The next launch rebuilds the recording from its chunks and offers it back the same way, saying that the page closed while it was still recording. Leaving the page mid-recording still asks first, since leaving ends the recording.
+
+**Every call to Groq has a time limit.** A stalled upload used to leave Transcribing… up forever. Transcription now gives up after 7.5 minutes, polish after 3 minutes and the key test after 30 seconds, each the sum of Android Stow's connect, write and read limits for the same call. A time-out keeps the recording and offers Retry like any other failure.
+
 This matters specifically on the primary target: iPadOS evicts backgrounded Safari tabs aggressively, and an in-memory-only blob would make the Retry button a promise the app could not keep. If IndexedDB is unavailable (private browsing, blocked storage) everything still works — an unfinished recording just does not survive the tab.
 
 ## When a transcript may be wrong
@@ -168,7 +172,7 @@ A line at 75% or more says when its figure next falls. The bar and text turn amb
 
 ## Storage
 
-Settings and history are `localStorage`; an unfinished recording's audio is IndexedDB (`stow` → `pending`), since `localStorage` cannot hold a Blob.
+Settings and history are `localStorage`; an unfinished recording's audio is IndexedDB (`stow` → `pending`), since `localStorage` cannot hold a Blob. A parked recording is the `current` record. A recording still in progress is `rec:head` plus one `rec:NNNNNN` record per chunk, cleared once Stop has parked it as `current`.
 
 | Key | Contents |
 |---|---|

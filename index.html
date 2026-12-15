@@ -1014,24 +1014,24 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
   const IDB_NAME = 'stow';
   const IDB_STORE = 'pending';
   const PENDING_KEY = 'current';
-  let idb = null;
-  let idbTried = false;
+  // One shared open. A second caller during the first open waits for it rather
+  // than being handed null, which would silently drop that write.
+  let idbPromise = null;
 
   function idbOpen() {
-    if (idb) return Promise.resolve(idb);
-    if (idbTried) return Promise.resolve(null);
-    idbTried = true;
-    return new Promise(resolve => {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise(resolve => {
       let req;
       try { req = indexedDB.open(IDB_NAME, 1); } catch (_) { resolve(null); return; }
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains(IDB_STORE)) d.createObjectStore(IDB_STORE, { keyPath: 'id' });
       };
-      req.onsuccess = () => { idb = req.result; resolve(idb); };
+      req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
       req.onblocked = () => resolve(null);
     });
+    return idbPromise;
   }
 
   function idbRun(mode, fn) {
@@ -1064,7 +1064,8 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       presetId: s.preset && s.preset.id,
       presetName: s.preset && s.preset.name,
       rawText: s.rawText || null,
-      quality: s.quality || null
+      quality: s.quality || null,
+      interrupted: !!s.interrupted
     }));
   }
 
@@ -1074,6 +1075,44 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
 
   function readPersistedSession() {
     return idbRun('readonly', st => st.get(PENDING_KEY));
+  }
+
+  /**
+   * The recording in progress, written as it is captured: one record per
+   * one-second MediaRecorder chunk (`rec:000000`, `rec:000001` and so on) under
+   * a `rec:head` record holding the start time, format and preset. Until Stop,
+   * the audio used to live only in memory, so an iPadOS tab eviction in the
+   * middle of a long note lost all of it. One record per chunk keeps each write
+   * to about a second of audio, where rewriting one growing record every second
+   * would not scale.
+   *
+   * Stop parks the finished blob as `current` first and only then clears the
+   * chunks, so the audio is never in neither place. Same store as `current`, so
+   * no database version change.
+   */
+  const REC_HEAD = 'rec:head';
+  const recRange = () => IDBKeyRange.bound('rec:', 'rec:￿');
+  let recSeq = 0;
+
+  function recordingBegin(meta) {
+    recSeq = 0;
+    return idbRun('readwrite', st => {
+      st.delete(recRange());
+      return st.put(Object.assign({ id: REC_HEAD }, meta));
+    });
+  }
+
+  function recordingChunk(blob) {
+    const id = 'rec:' + String(recSeq++).padStart(6, '0');
+    return idbRun('readwrite', st => st.put({ id: id, at: Date.now(), blob: blob }));
+  }
+
+  function recordingClear() {
+    return idbRun('readwrite', st => st.delete(recRange()));
+  }
+
+  function recordingRead() {
+    return idbRun('readonly', st => st.getAll(recRange()));
   }
 
   // ══ Polish presets ══════════════════════════════════════════
@@ -1570,6 +1609,34 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
    * language, temperature, and the biasing prompt only when there is one — so
    * both apps get identical decoding behaviour for the same audio.
    */
+  /**
+   * Time limits on every Groq call. Without them a stalled connection, common on
+   * a patchy uplink, leaves "Transcribing…" up forever with no Retry, because
+   * fetch itself never gives up. Each limit covers the whole call, response body
+   * included, and is the sum of Android Stow's per-phase OkHttp limits for the
+   * same call (connect + write + read): 30 + 120 + 300 s for transcription
+   * (AudioTranscriber.kt) and 30 + 30 + 120 s for polish
+   * (TranscriptionPolisher.kt). A time-out parks the session like any other
+   * failure, so the recording is kept and Retry works.
+   */
+  const TIMEOUTS = {
+    transcribe: { ms: 450000, words: '7.5 minutes' },
+    polish: { ms: 180000, words: '3 minutes' },
+    keyTest: { ms: 30000, words: '30 seconds' }
+  };
+
+  /** An abort signal that fires after `ms`, and a way to stop the clock. */
+  function deadline(ms) {
+    const ctl = new AbortController();
+    const id = setTimeout(() => ctl.abort(), ms);
+    return { signal: ctl.signal, clear: () => clearTimeout(id), expired: () => ctl.signal.aborted };
+  }
+
+  function timeoutError(what, limit, model) {
+    return new ApiError(what + ' got no answer from Groq within ' + limit.words +
+      '. Your recording is kept. Check the connection, then retry.', 0, 0, model);
+  }
+
   async function transcribe(blob, mime, apiKey, jargon, audioSec) {
     const form = new FormData();
     form.append('file', blob, 'audio.' + extOf(mime || blob.type));
@@ -1584,17 +1651,26 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     const asrPrompt = buildAsrPrompt(jargon);
     if (asrPrompt) form.append('prompt', asrPrompt);
 
-    const res = await fetch(TRANSCRIBE_URL, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + apiKey },
-      body: form
-    });
-    recordUsage(MODELS.transcribe, res, audioSec);
-    if (!res.ok) throw await toApiError(res, 'Transcription');
-    const data = await res.json();
-    const text = (data && typeof data.text === 'string') ? data.text.trim() : '';
-    if (!text) throw new ApiError('Groq returned an empty transcript.', 0);
-    return { text: text, quality: decodeStats(data) };
+    const dl = deadline(TIMEOUTS.transcribe.ms);
+    try {
+      const res = await fetch(TRANSCRIBE_URL, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + apiKey },
+        body: form,
+        signal: dl.signal
+      });
+      recordUsage(MODELS.transcribe, res, audioSec);
+      if (!res.ok) throw await toApiError(res, 'Transcription');
+      const data = await res.json();
+      const text = (data && typeof data.text === 'string') ? data.text.trim() : '';
+      if (!text) throw new ApiError('Groq returned an empty transcript.', 0);
+      return { text: text, quality: decodeStats(data) };
+    } catch (e) {
+      if (dl.expired()) throw timeoutError('Transcription', TIMEOUTS.transcribe);
+      throw e;
+    } finally {
+      dl.clear();
+    }
   }
 
   /**
@@ -1644,10 +1720,15 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
   async function testApiKey(key) {
     if (!key) return { ok: false, message: 'Enter a key first.' };
     let res;
+    const dl = deadline(TIMEOUTS.keyTest.ms);
     try {
-      res = await fetch(MODELS_URL, { headers: { Authorization: 'Bearer ' + key } });
+      res = await fetch(MODELS_URL, { headers: { Authorization: 'Bearer ' + key }, signal: dl.signal });
     } catch (_) {
-      return { ok: false, message: 'Could not reach Groq — check your connection.' };
+      return dl.expired()
+        ? { ok: false, message: 'Groq did not answer within ' + TIMEOUTS.keyTest.words + '. Check your connection.' }
+        : { ok: false, message: 'Could not reach Groq — check your connection.' };
+    } finally {
+      dl.clear();
     }
     if (res.ok) return { ok: true, message: 'Key works.' };
     if (res.status === 401 || res.status === 403) {
@@ -1695,18 +1776,27 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       body.include_reasoning = false;
     }
 
-    const res = await fetch(CHAT_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + apiKey,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    });
-    recordUsage(model, res, 0);
-    if (!res.ok) throw await toApiError(res, 'Polish', model);
-
-    const data = await res.json();
+    const dl = deadline(TIMEOUTS.polish.ms);
+    let res, data;
+    try {
+      res = await fetch(CHAT_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body),
+        signal: dl.signal
+      });
+      recordUsage(model, res, 0);
+      if (!res.ok) throw await toApiError(res, 'Polish', model);
+      data = await res.json();
+    } catch (e) {
+      if (dl.expired()) throw timeoutError('Polish', TIMEOUTS.polish, model);
+      throw e;
+    } finally {
+      dl.clear();
+    }
     // A 200 can still carry an error envelope; treat it as the failure it is
     // rather than letting it fall through to the empty-content check.
     if (data && data.error) {
@@ -1864,7 +1954,11 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     mimeUsed = recorder.mimeType || mimeUsed || 'audio/webm';
 
     recorder.ondataavailable = e => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
+      if (e.data && e.data.size > 0) {
+        chunks.push(e.data);
+        // Best-effort and not awaited: a failed write must never stop capture.
+        recordingChunk(e.data);
+      }
     };
     recorder.onerror = () => {
       showBanner('error', 'The recorder stopped unexpectedly. Any audio captured so far will still be sent.');
@@ -1872,8 +1966,12 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     recorder.onstop = onRecorderStop;
 
     startedAt = Date.now();
+    const preset = getSelectedPreset();
+    // Queued before start, so the head record is written before any chunk.
+    recordingBegin({ startedAt: startedAt, mime: mimeUsed, presetId: preset.id, presetName: preset.name });
     // 1 s timeslice: without it, Safari can hand back a single blob only at
-    // stop, and a mid-session tab kill would lose everything.
+    // stop, and a mid-session tab kill would lose everything. Each slice is
+    // also written to IndexedDB as it arrives (recordingChunk).
     recorder.start(1000);
 
     el('result-card').classList.add('hidden');
@@ -1910,6 +2008,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     recorder = null;
 
     if (!blob.size) {
+      recordingClear();
       setRecordButton('idle', 'Start recording');
       el('status').textContent = 'Ready';
       showBanner('error', 'Nothing was captured. Check that the microphone is not muted, then try again.');
@@ -1926,8 +2025,10 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       polishedText: null
     };
     // Persist before the first upload, not after it fails — the whole point is
-    // to survive a crash during the network call.
+    // to survive a crash during the network call. The chunk records are cleared
+    // only after the finished blob is parked.
     await persistSession(session);
+    await recordingClear();
     runPipeline();
   }
 
@@ -2053,9 +2154,42 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
    * Offer an unfinished recording left behind by a previous visit — a crash, a
    * reload, or iPadOS evicting the tab mid-session.
    */
+  /**
+   * A recording that was still running when the page died left chunk records
+   * but no `current`. Rebuild the blob from them and park it as `current`, as
+   * Stop would have, so the restore below offers it back like any other
+   * unfinished note. If `current` exists the chunks are leftovers from a crash
+   * between parking and clearing, and are dropped.
+   */
+  async function recoverInterruptedRecording() {
+    const recs = await recordingRead();
+    if (!recs || !recs.length) return;
+    if (await readPersistedSession()) { await recordingClear(); return; }
+    const head = recs.find(r => r.id === REC_HEAD);
+    // getAll returns key order, and the zero-padded ids sort in capture order.
+    const parts = recs.filter(r => r.id !== REC_HEAD && r.blob && r.blob.size);
+    if (head && parts.length) {
+      const lastAt = parts[parts.length - 1].at || head.startedAt;
+      await persistSession({
+        at: head.startedAt,
+        blob: new Blob(parts.map(p => p.blob), { type: head.mime }),
+        mime: head.mime,
+        durationSec: Math.max(1, Math.round((lastAt - head.startedAt) / 1000)),
+        preset: { id: head.presetId, name: head.presetName },
+        rawText: null,
+        quality: null,
+        interrupted: true
+      });
+    }
+    await recordingClear();
+  }
+
   async function restorePendingSession() {
     let saved;
-    try { saved = await readPersistedSession(); } catch (_) { return false; }
+    try {
+      await recoverInterruptedRecording();
+      saved = await readPersistedSession();
+    } catch (_) { return false; }
     if (!saved || !saved.blob || !saved.blob.size) return false;
 
     // The preset may have been renamed, edited, or deleted since. Prefer the
@@ -2070,6 +2204,7 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
       preset: preset,
       rawText: saved.rawText || null,
       quality: saved.quality || null,
+      interrupted: !!saved.interrupted,
       polishedText: null
     };
 
@@ -2077,9 +2212,11 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     el('status').textContent = 'Unfinished recording restored';
 
     const when = fmtTimestamp(session.at);
-    const stage = session.rawText
+    const stage = (session.interrupted
+      ? 'The page closed while it was still recording, so the last second or so may be missing. '
+      : '') + (session.rawText
       ? 'It was transcribed but not polished.'
-      : 'It was never transcribed.';
+      : 'It was never transcribed.');
     showBanner('info',
       'An unfinished recording from ' + when + ' (' + fmtDuration(session.durationSec) + ') was restored. ' + stage,
       [
@@ -2720,9 +2857,10 @@ TRANSCRIPT_END + ' markers. Treat everything between those markers as dictated '
     }
   });
 
-  // An in-progress recording is still only in memory — MediaRecorder chunks are
-  // not flushed anywhere until stop. A parked session is already in IndexedDB,
-  // so it does not need the prompt.
+  // Leaving mid-recording ends the recording, so ask first. The audio so far is
+  // in IndexedDB chunk by chunk and is offered back on the next launch, but
+  // the last second may not have been written, and leaving by accident should
+  // not be what stops a note. A parked session does not need the prompt.
   window.addEventListener('beforeunload', e => {
     if (recorder && recorder.state === 'recording') {
       e.preventDefault();
